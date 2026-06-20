@@ -164,6 +164,92 @@ After completion, `/kaggle/working/` will contain:
 
 ---
 
+## Running locally with Python (no notebook)
+
+If you have your own GPU, you can run the whole pipeline from a plain shell — no
+Jupyter required. The scripts (`train.py`, `predict.py`) are the script form of
+`exp_tone.ipynb`; they share one package, `mdd/`, that carries the identical
+model, 7-dim tone features, and span-pooled tone override.
+
+### Step 0 — install + place the data
+
+```bash
+cd submission
+pip install -r requirements.txt
+```
+
+The scripts **auto-detect** the dataset in this repo layout (no flags needed):
+
+```
+<repo root>/
+    training/MDD-Challenge-2025-training-set/      (metadata/ + audio_data/)
+    testing/MDD-Challenge-2025-public-test/        (metadata/ + audio_data/)
+    private-test/MDD-Challenge-2025-private-test/   (metadata/ + audio_data/)
+```
+
+If your data lives elsewhere, pass `--train-root / --public-root / --private-root`.
+
+### Step 1 — train
+
+```bash
+python train.py --epochs 40 --batch-size 16
+```
+
+Trains on the full train set, validates each epoch on the public test, and saves
+the best checkpoint to `checkpoint/exp_tone.pt` plus the vocabulary it was built
+with (`checkpoint/phoneme_vocab.json`). Multi-GPU is automatic (DataParallel).
+Expected: ~2–3 h on 2× T4. Skip this step if you use the **shipped checkpoint**
+`checkpoint/exp_tone.pt`.
+
+> Smoke test on a machine without a GPU (just checks the wiring, not the score):
+> `python train.py --epochs 1 --batch-size 2 --device cpu`
+
+### Step 2 — decode the public test (score + pick the operating point)
+
+```bash
+python predict.py --split public
+```
+
+This caches the tone posteriors, **bootstrap-sweeps** `(β, m)`, prints the
+score, and writes to `work/`:
+- `submission_exp_tone.csv` — the `id,predict` submission
+- `public_test_ground_truth.csv` — the `canonical,transcript` gold for scoring
+- `checkpoint/operating_point.json` — the chosen `(β, m)` (reused by private)
+
+Then verify with the official scorer:
+
+```bash
+python evaluate.py work/public_test_ground_truth.csv work/submission_exp_tone.csv
+# Score: 0.505900   F1: 0.302700   DER: 0.396000   PER: 0.050000
+```
+
+### Step 3 — decode the private (final-ranking) test
+
+```bash
+python predict.py --split private
+```
+
+Writes the **three AIHub submissions** to `work/` (each a zip whose inner file is
+`results.csv` with columns `id,path,predict`):
+- `sub1_exptone_full.zip` — tone override everywhere (most aggressive)
+- `sub2_copy_canonical.zip` — the 0.497 do-nothing floor
+- `sub3_exptone_short.zip` — override short utterances only, revert long sentences
+
+It reuses the `(β, m)` from Step 2; override with `--beta 0 --margin 0` for the
+pure span override.
+
+### One-liner cheat-sheet
+
+| Goal | Command |
+|------|---------|
+| Train | `python train.py` |
+| Score on public test | `python predict.py --split public && python evaluate.py work/public_test_ground_truth.csv work/submission_exp_tone.csv` |
+| Build private submissions | `python predict.py --split private` |
+| Use a custom data dir | add `--train-root … --public-root … --private-root …` |
+| Force CPU | add `--device cpu` |
+
+---
+
 ## Local Evaluation
 
 Once you have a prediction CSV (columns `id, predict`), score it against the ground-truth:
@@ -208,13 +294,29 @@ This architecture ensures every experiment notebook is byte-identical to the sha
 ```
 .
 ├── README.md               — this file
+├── requirements.txt        — pip deps for the local-GPU scripts
 ├── exp_tone.ipynb          — self-contained Kaggle notebook (17 cells)
+├── train.py                — CLI: fine-tune the model   -> checkpoint/exp_tone.pt
+├── predict.py              — CLI: decode + tone override -> submission CSV / zips
 ├── evaluate.py             — official competition scorer
+├── checkpoint/             — trained weights (exp_tone.pt) + vocab + operating point
+├── work/                   — script outputs (submissions, ground-truth, zips)
+├── mdd/                    — the pipeline as an importable package (= the notebook cells)
+│   ├── config.py           — constants, seeding, device + dataset-path resolution
+│   ├── audio.py            — wav I/O + the 7-dim tone / voice-quality features (CELL 9)
+│   ├── data.py             — metadata, anti-phone vocab, alignment, Dataset, collator
+│   ├── model.py            — LingWav2Vec2MDD + Focal/plain CTC losses (CELL 10)
+│   ├── decode.py           — greedy decode, scorer, forced align, tone override (CELL TONE)
+│   └── trainer.py          — the train/validate/checkpoint loop (CELLs 12-13)
 └── src/
     ├── build_notebook.py   — base pipeline (all 17 cells as Python strings)
     ├── build_exp_tone.py   — exp_tone patches + notebook generator
     └── _common.py          — shared notebook-building utilities (AST parse + write)
 ```
+
+> **Notebook vs. scripts** — `exp_tone.ipynb` (Kaggle) and `mdd/` + `train.py` /
+> `predict.py` (local) are two front-ends to the *same* model and decode logic.
+> Use whichever fits your environment; both reproduce the 0.5059 public-test score.
 
 ---
 

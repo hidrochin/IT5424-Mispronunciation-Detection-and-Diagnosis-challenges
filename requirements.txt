@@ -1,0 +1,15 @@
+# Vietnamese MDD Challenge 2025 — exp_tone pipeline (local-GPU scripts).
+# Install with:  pip install -r requirements.txt
+# A CUDA build of torch/torchaudio is recommended for training; pick the wheel
+# matching your CUDA from https://pytorch.org/get-started/locally/.
+torch>=2.0
+torchaudio>=2.0
+transformers>=4.40
+soundfile
+librosa
+pandas
+numpy
+scikit-learn
+tqdm
+# optional: better tone resynthesis for the notebook's Stage-B augmentation
+# pyworld
